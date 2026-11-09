@@ -10,6 +10,7 @@ pub mod engine;
 #[cfg(unix)]
 mod engine_activation;
 pub mod engine_integration;
+pub mod frames;
 pub mod host_network;
 pub mod machine;
 pub mod machine_credentials;
@@ -18,6 +19,7 @@ pub mod openapi;
 pub mod pack;
 pub mod pack_run;
 pub mod parsers;
+pub mod port_connect;
 pub mod port_listen;
 pub mod proxy_opts;
 pub mod serve;

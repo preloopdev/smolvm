@@ -2040,24 +2040,24 @@ pub fn launch_agent_vm(config: &LaunchConfig<'_>) -> Result<()> {
         // A machine without virtio-net has no host listeners of its own, so the
         // ports it publishes while running go through the port forwarder. Auto
         // ports use the forwarder on every backend: it reaches a guest port at
-        // the guest's loopback, where dev servers often listen. A socket path
-        // too long for the platform only costs those live changes.
+        // the guest loopback, where dev servers often listen. The same vsock
+        // channel also lets port-connect reach a guest loopback port on any
+        // machine, virtio-net included, so the forwarder socket is resolved
+        // for every launch; only the ports control socket stays limited to
+        // machines that have no other way to change published ports. A socket
+        // path too long for the platform only costs those live changes.
         let live_ports_via_forwarder = matches!(
             network_plan.backend,
             EffectiveNetworkBackend::None | EffectiveNetworkBackend::Tsi
         );
-        let port_forward_socket = if live_ports_via_forwarder || auto_ports.is_some() {
-            vsock_socket
-                .parent()
-                .map(|dir| dir.join(crate::network::port_forward::PORT_FORWARD_SOCKET))
-                .filter(|socket| {
-                    super::launcher_dynamic::check_socket_path_len(socket)
-                        .inspect_err(|e| tracing::warn!("live port forwarding disabled: {e}"))
-                        .is_ok()
-                })
-        } else {
-            None
-        };
+        let port_forward_socket = vsock_socket
+            .parent()
+            .map(|dir| dir.join(crate::network::port_forward::PORT_FORWARD_SOCKET))
+            .filter(|socket| {
+                super::launcher_dynamic::check_socket_path_len(socket)
+                    .inspect_err(|e| tracing::warn!("live port forwarding disabled: {e}"))
+                    .is_ok()
+            });
         let mut auto_ports_socket = None;
         // What a previous boot published is not this boot's.
         if let Some(dir) = vsock_socket.parent() {
