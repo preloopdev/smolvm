@@ -39,14 +39,16 @@ jobs:
             linker_pkg: gcc-aarch64-linux-gnu
             linker_env: CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-linux-gnu-gcc
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
 
       - name: Cache cargo
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
             ~/.cargo/bin/
@@ -56,6 +58,7 @@ jobs:
             target/
           key: agent-${{ matrix.arch }}-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: agent-${{ matrix.arch }}-cargo-
+          lookup-only: true
 
       - name: Install cross-compilation tools
         if: matrix.linker_pkg != ''
@@ -77,7 +80,7 @@ jobs:
       - name: Verify static binary
         run: file target/${{ matrix.target }}/release-small/smolvm-agent
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: agent-${{ matrix.arch }}
           path: target/${{ matrix.target }}/release-small/smolvm-agent
@@ -114,14 +117,16 @@ jobs:
             musl_linker_env: CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-linux-gnu-gcc
             gnu_linker_env: CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.musl_target }}, ${{ matrix.gnu_target }}
 
       - name: Cache cargo
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
             ~/.cargo/bin/
@@ -131,6 +136,7 @@ jobs:
             target/
           key: cuda-${{ matrix.arch }}-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: cuda-${{ matrix.arch }}-cargo-
+          lookup-only: true
 
       - name: Install cross-compilation tools
         run: |
@@ -157,7 +163,7 @@ jobs:
           cp target/${{ matrix.gnu_target }}/release/libcuda.so   /tmp/cuda/libcuda.so.1
           file /tmp/cuda/*
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cuda-${{ matrix.arch }}
           path: /tmp/cuda/
@@ -175,23 +181,25 @@ jobs:
           - arch: aarch64
           - arch: x86_64
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       # build-agent-rootfs.sh builds crane from source; it pins the Go version
       # itself (GOTOOLCHAIN), so any Go 1.21 or later will do here.
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
           cache: false
 
       - name: Download agent binary
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: agent-${{ matrix.arch }}
           path: /tmp/agent/
 
       - name: Download CUDA artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: cuda-${{ matrix.arch }}
           path: /tmp/cuda/
@@ -240,7 +248,7 @@ jobs:
           # to restricted dirs like /var/run/chrony (owned by chrony:chrony 700)
           sudo tar -cf target/agent-rootfs.tar -C target/agent-rootfs .
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rootfs-${{ matrix.arch }}
           path: target/agent-rootfs.tar
@@ -277,10 +285,11 @@ jobs:
             agent_arch: aarch64
             lib_dir: lib/linux-aarch64
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           lfs: true
           submodules: ${{ startsWith(matrix.platform, 'linux-') && 'recursive' || 'false' }}
+          persist-credentials: false
 
       - name: Pull LFS files
         run: git lfs pull
@@ -288,7 +297,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Cache cargo
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
             ~/.cargo/bin/
@@ -299,6 +308,7 @@ jobs:
           # Include lib dir hash so libkrun updates bust the cache
           key: dist-${{ matrix.platform }}-cargo-${{ hashFiles('**/Cargo.lock') }}-${{ hashFiles(format('{0}/*', matrix.lib_dir)) }}
           restore-keys: dist-${{ matrix.platform }}-cargo-
+          lookup-only: true
 
       # Force relink if cached binary was linked against a different libkrun
       - name: Clean stale build artifacts
@@ -325,7 +335,7 @@ jobs:
           file ${{ matrix.lib_dir }}/*
 
       - name: Download rootfs
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: rootfs-${{ matrix.rootfs_arch }}
           path: /tmp/rootfs-dl/
@@ -336,7 +346,7 @@ jobs:
           sudo tar -xf /tmp/rootfs-dl/agent-rootfs.tar -C target/agent-rootfs
 
       - name: Download agent binary
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: agent-${{ matrix.agent_arch }}
           path: /tmp/agent/
@@ -376,11 +386,12 @@ jobs:
       # if you want reproducible smol-CLI releases.
       - name: Check out smol CLI source
         if: env.SMOL_REPO_TOKEN != ''
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: smol-machines/smol
           path: smol
           token: ${{ secrets.SMOL_REPO_TOKEN }}
+          persist-credentials: false
         env:
           SMOL_REPO_TOKEN: ${{ secrets.SMOL_REPO_TOKEN }}
 
@@ -392,13 +403,13 @@ jobs:
 
       - name: Set up zig (Linux)
         if: runner.os == 'Linux'
-        uses: goto-bus-stop/setup-zig@v2
+        uses: goto-bus-stop/setup-zig@abea47f85e598557f500fa1fd2ab7464fcb39406 # v2.2.1
         with:
           version: 0.13.0
 
       - name: Install cargo-zigbuild (Linux)
         if: runner.os == 'Linux'
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-zigbuild
 
@@ -456,7 +467,7 @@ jobs:
           VERSION="$(grep '^version' Cargo.toml | head -1 | cut -d'"' -f2)"
           ls -la "dist/smolvm-${VERSION}-"*/
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-${{ matrix.platform }}
           path: dist/smolvm-*.tar.gz
@@ -471,9 +482,10 @@ jobs:
     env:
       CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           lfs: true
+          persist-credentials: false
 
       - name: Pull LFS files
         run: git lfs pull
@@ -496,7 +508,7 @@ jobs:
           file lib/windows-x86_64/*.dll
 
       - name: Download rootfs (x86_64)
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: rootfs-x86_64
           path: /tmp/rootfs-dl/
@@ -507,7 +519,7 @@ jobs:
           sudo tar -xf /tmp/rootfs-dl/agent-rootfs.tar -C target/agent-rootfs
 
       - name: Download agent binary (x86_64)
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: agent-x86_64
           path: /tmp/agent/
@@ -525,7 +537,7 @@ jobs:
         env:
           LIB_DIR: lib/windows-x86_64
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-windows-x86_64
           path: dist/smolvm-*-windows-x86_64.zip
@@ -541,10 +553,12 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Download all dist artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: dist-*
           path: dist/
@@ -563,8 +577,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${{ github.ref_name }}" \
-            --title "smolvm ${{ github.ref_name }}" \
+          gh release create "${GITHUB_REF_NAME}" \
+            --title "smolvm ${GITHUB_REF_NAME}" \
             --generate-notes \
             dist/*.tar.gz \
             dist/*.zip \

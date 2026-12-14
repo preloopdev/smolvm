@@ -28,13 +28,15 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Bump nix/smolvm.nix
         id: bump
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
           set -euo pipefail
-          TAG='${{ github.event.release.tag_name || inputs.tag }}'
+          TAG="$RELEASE_TAG"
           VER="${TAG#v}"
           python3 packaging/nix/bump.py "$VER" nix/smolvm.nix
           echo "ver=$VER" >> "$GITHUB_OUTPUT"
@@ -48,7 +50,7 @@ jobs:
         if: steps.bump.outputs.changed == 'true'
         run: |
           set -euo pipefail
-          ver='${{ steps.bump.outputs.ver }}'
+          ver="$STEPS_BUMP_OUTPUTS_VER"
           branch="nix-bump-${ver}"
           git config user.name  'github-actions[bot]'
           git config user.email 'github-actions[bot]@users.noreply.github.com'
@@ -70,3 +72,5 @@ jobs:
           else
             echo "::warning title=nix bump PR not opened::GITHUB_TOKEN is blocked from creating PRs; branch '${branch}' is pushed — open it at ${{ github.server_url }}/${{ github.repository }}/compare/main...${branch}?expand=1"
           fi
+        env:
+          STEPS_BUMP_OUTPUTS_VER: ${{ steps.bump.outputs.ver }}
