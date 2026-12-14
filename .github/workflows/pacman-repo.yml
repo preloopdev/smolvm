@@ -51,15 +51,19 @@ jobs:
     steps:
       - name: Resolve tag
         id: tag
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
-          tag='${{ github.event.release.tag_name || inputs.tag }}'
+          tag="$RELEASE_TAG"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
 
       - name: Install tooling
         run: pacman -Syu --noconfirm pacman-contrib git
 
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Prepare build user
         run: |
@@ -72,11 +76,13 @@ jobs:
         run: |
           cd /home/builder/build
           sed -i \
-            "s/^pkgver=.*/pkgver=${{ steps.tag.outputs.version }}/; s/^pkgrel=.*/pkgrel=1/" \
+            "s/^pkgver=.*/pkgver=${STEPS_TAG_OUTPUTS_VERSION}/; s/^pkgrel=.*/pkgrel=1/" \
             PKGBUILD
           sudo -u builder updpkgsums
           sudo -u builder makepkg -df --noconfirm
           sudo -u builder env CARCH=aarch64 makepkg -df --noconfirm --ignorearch
+        env:
+          STEPS_TAG_OUTPUTS_VERSION: ${{ steps.tag.outputs.version }}
 
       - name: Assemble pacman repository
         run: |
@@ -95,7 +101,7 @@ jobs:
           done
 
       - name: Upload pacman repository
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pacman-repository
           path: package-site/pacman
@@ -109,12 +115,16 @@ jobs:
     steps:
       - name: Resolve tag
         id: tag
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
-          tag='${{ github.event.release.tag_name || inputs.tag }}'
+          tag="$RELEASE_TAG"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Install packaging tools
         run: |
@@ -169,7 +179,7 @@ jobs:
           createrepo_c "$site/yum"
 
       - name: Upload apt and yum repositories
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: system-repositories
           path: package-site
@@ -190,19 +200,21 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Assemble static site
         run: cp -R packaging/repos/site site
 
       - name: Download pacman repository
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: pacman-repository
           path: site/pacman
 
       - name: Download apt and yum repositories
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: system-repositories
           path: site
@@ -230,16 +242,16 @@ jobs:
           fi
 
       - name: Configure GitHub Pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
 
       - name: Upload GitHub Pages artifact
-        uses: actions/upload-pages-artifact@v5
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: site
 
       - name: Deploy GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
 
   stage-legacy-snapshot:
     name: Stage legacy repository snapshot
@@ -247,11 +259,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out legacy repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: pacman-repo
           path: legacy
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Export exact repository snapshot
         run: |
@@ -274,7 +287,7 @@ jobs:
           fi
 
       - name: Upload legacy repository snapshot
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: legacy-repository-snapshot
           path: site
@@ -296,19 +309,19 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Download legacy repository snapshot
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: legacy-repository-snapshot
           path: site
 
       - name: Configure GitHub Pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
 
       - name: Upload GitHub Pages artifact
-        uses: actions/upload-pages-artifact@v5
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: site
 
       - name: Deploy GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5

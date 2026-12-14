@@ -28,7 +28,9 @@ jobs:
     name: Format
     runs-on: smol
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -38,7 +40,9 @@ jobs:
     name: Secrets invariants
     runs-on: smol
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Check secrets guardrails
         run: ./scripts/check-secrets-guards.sh
 
@@ -48,9 +52,10 @@ jobs:
     steps:
       # LFS on: check-krun-exports.sh reads the actual bundled lib binaries.
       # (check-libkrun-provenance.sh itself only needs the pinned gitlinks.)
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           lfs: true
+          persist-credentials: false
       - name: Bundled libkrun matches the pinned submodule
         run: ./scripts/check-libkrun-provenance.sh
       # nm (ELF), llvm-nm (Mach-O dylib), mingw objdump (PE dll exports).
@@ -78,9 +83,11 @@ jobs:
     # .cargo/audit.toml, which ignores documented unmaintained-transitive notices
     # so a real vulnerability stands out instead of hiding in warning noise.
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-      - uses: taiki-e/install-action@cargo-audit
+      - uses: taiki-e/install-action@d5571feaf0c8ff6854640432b6470e113fcd17d1 # cargo-audit
       - run: cargo audit
 
   # ==========================================================================
@@ -91,9 +98,10 @@ jobs:
     # Our own Mac mini: it keeps target/ between runs, so a build only recompiles what changed
     runs-on: [self-hosted, macOS, ARM64]
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           clean: ${{ runner.environment != 'self-hosted' }}
+          persist-credentials: false
 
       # Checkout's clean would delete target/; empty everything else, as it would
       - name: Clean the workspace but keep target/
@@ -107,7 +115,7 @@ jobs:
       - name: Cache cargo
         # our own Mac already holds this job's target/; any other runner restores the cache like GitHub's
         if: ${{ runner.environment != 'self-hosted' }}
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -200,7 +208,9 @@ jobs:
             target: aarch64-unknown-linux-gnu
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -214,7 +224,7 @@ jobs:
 
       - name: Cache cargo
         # on a warm smol runner the restore is served from the machine's own copy and keeps the newer files target/ holds
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -327,7 +337,9 @@ jobs:
     steps:
       - name: Install build dependencies
         run: apk add --no-cache build-base curl git bash clang-dev linux-headers pkgconf perl
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - name: Build
         env:
@@ -340,7 +352,9 @@ jobs:
     env:
       CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -349,7 +363,7 @@ jobs:
 
       - name: Cache cargo
         # on a warm smol runner the restore is served from the machine's own copy and keeps the newer files target/ holds
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -388,13 +402,15 @@ jobs:
     name: Windows (x86_64, native tests)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Cache cargo
         # on a warm smol runner the restore is served from the machine's own copy and keeps the newer files target/ holds
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -414,7 +430,9 @@ jobs:
     name: Agent (Linux musl)
     runs-on: smol
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -479,21 +497,23 @@ jobs:
     name: smol CLI compatibility
     runs-on: smol
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           lfs: false
+          persist-credentials: false
 
       - name: Checkout smol (main) into the monorepo
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: smol-machines/smol
           path: smol
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Cache cargo
         # on a warm smol runner the restore is served from the machine's own copy and keeps the newer files target/ holds
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry/index/
