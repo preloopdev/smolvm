@@ -8630,6 +8630,22 @@ fn disable_network(r: &mut smolvm::config::VmRecord) -> Vec<String> {
     changes
 }
 
+
+/// Short label for an egress rule changed by a machine update, named by its
+/// transport and action: the scoped TCP allow and the TCP port deny are not
+/// UDP allows even though they share the CIDR[:PORT] spelling.
+fn egress_change_label(rule: &smolvm_protocol::EgressRule, added: bool) -> String {
+    use smolvm_protocol::{FlowTransport, RuleAction};
+    let what = match (rule.transport, rule.action) {
+        (Some(FlowTransport::Tcp), RuleAction::Allow) => "allow tcp",
+        (Some(FlowTransport::Udp), RuleAction::Allow) => "allow udp",
+        (Some(FlowTransport::Tcp), RuleAction::Deny) => "deny tcp port",
+        (_, RuleAction::Deny) => "deny",
+        _ => "egress rule",
+    };
+    if added { what.to_string() } else { format!("removed {what}") }
+}
+
 impl UpdateCmd {
     /// The record's egress after this update's allow-list flags, or `None`
     /// when none were given. The merge and its guards live on the record
@@ -9035,13 +9051,14 @@ impl UpdateCmd {
         }
         for rule in &next.egress_rules {
             if !record.egress_rules.contains(rule) {
-                println!("  allow udp: {}", smolvm::smolfile::udp_allow_label(rule));
+                println!("  {}: {}", egress_change_label(rule, true), smolvm::smolfile::udp_allow_label(rule));
             }
         }
         for rule in &record.egress_rules {
             if !next.egress_rules.contains(rule) {
                 println!(
-                    "  removed udp allow: {}",
+                    "  {}: {}",
+                    egress_change_label(rule, false),
                     smolvm::smolfile::udp_allow_label(rule)
                 );
             }
@@ -9362,7 +9379,8 @@ impl UpdateCmd {
                 for rule in &next.egress_rules {
                     if !r.egress_rules.contains(rule) {
                         changes.push(format!(
-                            "  allow udp: {}",
+                            "  {}: {}",
+                            egress_change_label(rule, true),
                             smolvm::smolfile::udp_allow_label(rule)
                         ));
                     }
@@ -9370,7 +9388,8 @@ impl UpdateCmd {
                 for rule in &r.egress_rules {
                     if !next.egress_rules.contains(rule) {
                         changes.push(format!(
-                            "  removed udp allow: {}",
+                            "  {}: {}",
+                            egress_change_label(rule, false),
                             smolvm::smolfile::udp_allow_label(rule)
                         ));
                     }
