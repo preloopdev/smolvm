@@ -3774,10 +3774,7 @@ pub fn machine_status_json(name: &str, record: &VmRecord) -> serde_json::Value {
                 .map(|rule| {
                     let mut entry = serde_json::Map::new();
                     if let Some(transport) = rule.transport {
-                        entry.insert(
-                            "transport".into(),
-                            serde_json::json!(transport),
-                        );
+                        entry.insert("transport".into(), serde_json::json!(transport));
                     }
                     entry.insert("action".into(), serde_json::json!(rule.action));
                     if let Some(cidr) = &rule.cidr {

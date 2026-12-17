@@ -8630,7 +8630,6 @@ fn disable_network(r: &mut smolvm::config::VmRecord) -> Vec<String> {
     changes
 }
 
-
 /// Short label for an egress rule changed by a machine update, named by its
 /// transport and action: the scoped TCP allow and the TCP port deny are not
 /// UDP allows even though they share the CIDR[:PORT] spelling.
@@ -8643,7 +8642,11 @@ fn egress_change_label(rule: &smolvm_protocol::EgressRule, added: bool) -> Strin
         (_, RuleAction::Deny) => "deny",
         _ => "egress rule",
     };
-    if added { what.to_string() } else { format!("removed {what}") }
+    if added {
+        what.to_string()
+    } else {
+        format!("removed {what}")
+    }
 }
 
 impl UpdateCmd {
@@ -9051,7 +9054,11 @@ impl UpdateCmd {
         }
         for rule in &next.egress_rules {
             if !record.egress_rules.contains(rule) {
-                println!("  {}: {}", egress_change_label(rule, true), smolvm::smolfile::udp_allow_label(rule));
+                println!(
+                    "  {}: {}",
+                    egress_change_label(rule, true),
+                    smolvm::smolfile::udp_allow_label(rule)
+                );
             }
         }
         for rule in &record.egress_rules {
