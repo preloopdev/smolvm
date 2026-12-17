@@ -736,6 +736,112 @@ pub const MEDIATED_IDENTITY_FILE: &str = "mediated-identity";
 /// Launch the agent VM using libkrun.
 ///
 /// This function never returns on success.
+/// Render one identity-preamble template for a launch: substitute the
+/// machine record name for {machine} and append the line terminator.
+/// Returns None when the template or the name cannot produce a peer line
+/// the host service accepts: the name must be 1 to 128 printable ASCII
+/// bytes with no space, quote, slash or backslash, the template must be a
+/// single line with exactly one {machine} placeholder and no other braces,
+/// and the rendered line plus its newline must fit 256 bytes.
+#[cfg(unix)]
+fn render_identity_preamble(template: &str, machine: &str) -> Option<String> {
+    if machine.is_empty()
+        || machine.len() > 128
+        || !machine
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && b != 0x22 && b != 0x2f && b != 0x5c)
+    {
+        return None;
+    }
+    if template.contains("\u{000a}")
+        || template.contains("\u{000d}")
+        || template.matches("{machine}").count() != 1
+    {
+        return None;
+    }
+    let stripped = template.replace("{machine}", "");
+    if stripped.contains("{") || stripped.contains("}") {
+        return None;
+    }
+    let rendered = template.replace("{machine}", machine);
+    if rendered.len() > 255 {
+        return None;
+    }
+    Some(format!("{rendered}\n"))
+}
+
+/// Splice two connected Unix streams in both directions, preserving
+/// half-close: EOF in one direction shuts down the write side of the
+/// other so a peer that answered-then-closed still delivers its bytes.
+#[cfg(unix)]
+fn pump_bidirectional(
+    mut a: std::os::unix::net::UnixStream,
+    mut b: std::os::unix::net::UnixStream,
+) {
+    let (Ok(a_read), Ok(b_write)) = (a.try_clone(), b.try_clone()) else {
+        return;
+    };
+    let (mut a_read, mut b_write) = (a_read, b_write);
+    let (mut b_read, mut a_write) = (b, a);
+    let pump = std::thread::spawn(move || {
+        let _ = std::io::copy(&mut b_read, &mut a_write);
+        let _ = a_write.shutdown(std::net::Shutdown::Write);
+    });
+    let _ = std::io::copy(&mut a_read, &mut b_write);
+    let _ = b_write.shutdown(std::net::Shutdown::Write);
+    let _ = pump.join();
+}
+
+/// Host relay for one authenticated mount socket. Libkrun dials the relay
+/// socket on every guest connection; the relay connects onward to the real
+/// host service socket, writes the rendered preamble line, and only then
+/// splices bytes both ways, so the preamble is always the first line the
+/// host service reads and the guest cannot forge or skip it.
+#[cfg(unix)]
+fn spawn_authenticated_mount_relay(
+    relay_path: &std::path::Path,
+    target_path: &std::path::Path,
+    preamble: String,
+) -> std::io::Result<()> {
+    use std::os::unix::net::UnixListener;
+    let listener = UnixListener::bind(relay_path)?;
+    let target = target_path.to_path_buf();
+    std::thread::Builder::new()
+        .name("auth-mount-relay".to_string())
+        .spawn(move || {
+            for conn in listener.incoming() {
+                let client = match conn {
+                    Ok(conn) => conn,
+                    Err(_) => continue,
+                };
+                let target = target.clone();
+                let preamble = preamble.clone();
+                let _ = std::thread::Builder::new()
+                    .name("auth-mount-conn".to_string())
+                    .spawn(move || {
+                        use std::io::Write as _;
+                        let mut upstream = match std::os::unix::net::UnixStream::connect(&target) {
+                            Ok(stream) => stream,
+                            Err(error) => {
+                                tracing::debug!(
+                                    %error,
+                                    target = %target.display(),
+                                    "authenticated mount relay: target connect failed"
+                                );
+                                return;
+                            }
+                        };
+                        if upstream.write_all(preamble.as_bytes()).is_err() {
+                            return;
+                        }
+                        let _ = upstream.flush();
+                        pump_bidirectional(client, upstream);
+                    });
+            }
+        })?;
+    Ok(())
+}
+
 pub fn launch_agent_vm(config: &LaunchConfig<'_>) -> Result<()> {
     let t0 = std::time::Instant::now();
 
@@ -2145,6 +2251,10 @@ pub fn launch_agent_vm(config: &LaunchConfig<'_>) -> Result<()> {
         // The per-VM dir (the vsock socket's parent) is where an `expose` socket's
         // host end is created when the user didn't pin a host path.
         let per_vm_dir = vsock_socket.parent();
+        let authenticated_machine_name = per_vm_dir
+            .and_then(|dir| std::fs::read_to_string(dir.join("name")).ok())
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty());
         let published_guest: Vec<smolvm_protocol::publish_socket::PublishedSocket> = published_sockets
             .iter()
             .take(ports::PUBLISH_SOCKET_MAX)
@@ -2180,7 +2290,79 @@ pub fn launch_agent_vm(config: &LaunchConfig<'_>) -> Result<()> {
                     }
                     let _ = std::fs::remove_file(&host_path);
                 }
-                let host_c = match path_to_cstring(&host_path) {
+                let krun_host_path: std::path::PathBuf =
+                    if let Some(template) = &spec.identity_preamble {
+                        #[cfg(unix)]
+                        {
+                            if spec.direction
+                                != smolvm_protocol::publish_socket::SocketDirection::Mount
+                            {
+                                tracing::warn!(
+                                    guest_path = %spec.guest_path,
+                                    "identity preamble on a non-mount socket; socket disabled"
+                                );
+                                return None;
+                            }
+                            let Some(machine) = &authenticated_machine_name else {
+                                tracing::warn!(
+                                    guest_path = %spec.guest_path,
+                                    "authenticated mount socket has no machine name; socket disabled"
+                                );
+                                return None;
+                            };
+                            let Some(preamble) =
+                                render_identity_preamble(template, machine)
+                            else {
+                                tracing::warn!(
+                                    guest_path = %spec.guest_path,
+                                    "invalid identity preamble or machine name; socket disabled"
+                                );
+                                return None;
+                            };
+                            let Some(dir) = per_vm_dir else {
+                                tracing::warn!(
+                                    guest_path = %spec.guest_path,
+                                    "authenticated mount socket has no per-VM dir; socket disabled"
+                                );
+                                return None;
+                            };
+                            let relay_path =
+                                dir.join(format!("auth-mount-{vsock_port}.sock"));
+                            if super::launcher_dynamic::check_socket_path_len(
+                                &relay_path,
+                            )
+                            .inspect_err(|e| {
+                                tracing::warn!("authenticated mount relay disabled: {e}")
+                            })
+                            .is_err()
+                            {
+                                return None;
+                            }
+                            let _ = std::fs::remove_file(&relay_path);
+                            if let Err(error) = spawn_authenticated_mount_relay(
+                                &relay_path, &host_path, preamble,
+                            ) {
+                                tracing::warn!(
+                                    %error,
+                                    guest_path = %spec.guest_path,
+                                    "authenticated mount relay failed to start; socket disabled"
+                                );
+                                return None;
+                            }
+                            relay_path
+                        }
+                        #[cfg(not(unix))]
+                        {
+                            tracing::warn!(
+                                guest_path = %spec.guest_path,
+                                "authenticated mount sockets need a Unix host; socket disabled"
+                            );
+                            return None;
+                        }
+                    } else {
+                        host_path.clone()
+                    };
+                let host_c = match path_to_cstring(&krun_host_path) {
                     Ok(c) => c,
                     Err(_) => {
                         tracing::warn!(host_path = %host_path.display(), "published socket host path has a null byte; skipping");
@@ -2200,6 +2382,7 @@ pub fn launch_agent_vm(config: &LaunchConfig<'_>) -> Result<()> {
                     direction = spec.direction.as_str(),
                     host_path = %host_path.display(),
                     guest_path = %spec.guest_path,
+                    authenticated = spec.identity_preamble.is_some(),
                     "published socket bridge enabled"
                 );
                 Some(smolvm_protocol::publish_socket::PublishedSocket {
@@ -3630,6 +3813,223 @@ fn repair_layer_owners_before_launch(cache_dir: &Path) {
 mod tests {
     /// A new overlay is made in a private directory and renamed over its
     /// name: a link the machine left there is replaced, never written through.
+    #[cfg(unix)]
+    fn relay_echo_server(
+        dir: &std::path::Path,
+    ) -> (std::path::PathBuf, std::sync::mpsc::Receiver<String>) {
+        use std::io::{BufRead, BufReader, Write};
+        let path = dir.join("target.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let mut stream = match conn {
+                    Ok(stream) => stream,
+                    Err(_) => continue,
+                };
+                let tx = tx.clone();
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut first = String::new();
+                    if reader.read_line(&mut first).is_err() {
+                        return;
+                    }
+                    let _ = tx.send(first);
+                    let mut payload = String::new();
+                    if reader.read_line(&mut payload).is_err() {
+                        return;
+                    }
+                    let _ = stream.write_all(format!("echo:{payload}").as_bytes());
+                    let _ = stream.flush();
+                });
+            }
+        });
+        (path, rx)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn render_identity_preamble_validation() {
+        use super::render_identity_preamble;
+        assert_eq!(
+            render_identity_preamble("PRELOOP-HOST-SERVICE/1 {machine}", "test-machine").as_deref(),
+            Some(
+                "PRELOOP-HOST-SERVICE/1 test-machine
+"
+            )
+        );
+        let quote_name = format!("has{}quote", char::from(0x22u8));
+        let slash_name = format!("has{}slash", char::from(0x5cu8));
+        for name in [
+            "",
+            "has space",
+            "has/slash",
+            quote_name.as_str(),
+            slash_name.as_str(),
+        ] {
+            assert_eq!(
+                render_identity_preamble("PRELOOP-HOST-SERVICE/1 {machine}", name),
+                None,
+                "must reject machine name: {name}"
+            );
+        }
+        assert_eq!(
+            render_identity_preamble("PRELOOP-HOST-SERVICE/1 {machine}", &"x".repeat(129)),
+            None
+        );
+        for template in [
+            "no placeholder",
+            "{machine} {machine}",
+            "{bogus} {machine}",
+            "line\nbreak {machine}",
+            "line\rbreak {machine}",
+            "PRELOOP-HOST-SERVICE/1 {machine}\r",
+        ] {
+            assert_eq!(
+                render_identity_preamble(template, "test-machine"),
+                None,
+                "must reject template: {template}"
+            );
+        }
+        let long_template = format!("{} {{machine}}", "x".repeat(260));
+        assert_eq!(render_identity_preamble(&long_template, "m"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn authenticated_relay_writes_preamble_before_guest_bytes() {
+        use std::io::{BufRead, BufReader, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let (target, preamble_rx) = relay_echo_server(dir.path());
+        let relay_path = dir.path().join("relay.sock");
+        let preamble =
+            super::render_identity_preamble("PRELOOP-HOST-SERVICE/1 {machine}", "test-machine")
+                .unwrap();
+        super::spawn_authenticated_mount_relay(&relay_path, &target, preamble).unwrap();
+        let mut client = std::os::unix::net::UnixStream::connect(&relay_path).unwrap();
+        client
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        client
+            .write_all(
+                b"hello
+",
+            )
+            .unwrap();
+        let mut reader = BufReader::new(client.try_clone().unwrap());
+        let mut reply = String::new();
+        reader.read_line(&mut reply).unwrap();
+        assert_eq!(
+            reply,
+            "echo:hello
+"
+        );
+        assert_eq!(
+            preamble_rx.recv().unwrap(),
+            "PRELOOP-HOST-SERVICE/1 test-machine
+"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn authenticated_relay_concurrent_connections_stay_separate() {
+        use std::io::{BufRead, BufReader, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let (target, preamble_rx) = relay_echo_server(dir.path());
+        let relay_path = dir.path().join("relay.sock");
+        let preamble =
+            super::render_identity_preamble("PRELOOP-HOST-SERVICE/1 {machine}", "test-machine")
+                .unwrap();
+        super::spawn_authenticated_mount_relay(&relay_path, &target, preamble).unwrap();
+        let mut handles = Vec::new();
+        for payload in ["one", "two"] {
+            let relay_path = relay_path.clone();
+            handles.push(std::thread::spawn(move || {
+                let mut client = std::os::unix::net::UnixStream::connect(&relay_path).unwrap();
+                client
+                    .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                    .unwrap();
+                client
+                    .write_all(
+                        format!(
+                            "{payload}
+"
+                        )
+                        .as_bytes(),
+                    )
+                    .unwrap();
+                let mut reader = BufReader::new(client.try_clone().unwrap());
+                let mut reply = String::new();
+                reader.read_line(&mut reply).unwrap();
+                reply
+            }));
+        }
+        let mut replies = handles
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect::<Vec<_>>();
+        replies.sort();
+        assert_eq!(
+            replies,
+            [
+                "echo:one
+",
+                "echo:two
+"
+            ]
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                preamble_rx.recv().unwrap(),
+                "PRELOOP-HOST-SERVICE/1 test-machine
+"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn authenticated_relay_half_close_still_delivers_the_reply() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let target_path = dir.path().join("target.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&target_path).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut first = String::new();
+            let _ = reader.read_line(&mut first);
+            let mut rest = Vec::new();
+            let _ = reader.read_to_end(&mut rest);
+            let _ = tx.send((first, rest));
+            let _ = stream.write_all(b"bye");
+            let _ = stream.flush();
+        });
+        let relay_path = dir.path().join("relay.sock");
+        let preamble =
+            super::render_identity_preamble("PRELOOP-HOST-SERVICE/1 {machine}", "test-machine")
+                .unwrap();
+        super::spawn_authenticated_mount_relay(&relay_path, &target_path, preamble).unwrap();
+        let mut client = std::os::unix::net::UnixStream::connect(&relay_path).unwrap();
+        client
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        client.write_all(b"data").unwrap();
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut reply = Vec::new();
+        client.read_to_end(&mut reply).unwrap();
+        assert_eq!(reply, b"bye");
+        let (first, rest) = rx.recv().unwrap();
+        assert_eq!(
+            first,
+            "PRELOOP-HOST-SERVICE/1 test-machine
+"
+        );
+        assert_eq!(rest, b"data");
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_new_overlay_replaces_a_link_at_its_name() {

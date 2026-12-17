@@ -5293,6 +5293,7 @@ mod mount_socket_placeholder_tests {
             guest_path: guest_path.to_string(),
             host_path: Some("/tmp/host.sock".to_string()),
             baud: None,
+            identity_preamble: None,
         }
     }
 
@@ -5342,6 +5343,7 @@ mod mount_socket_placeholder_tests {
                     guest_path: "/run/control/exposed.sock".to_string(),
                     host_path: None,
                     baud: None,
+                    identity_preamble: None,
                 },
                 // A socket whose guest path is inside no volume touches nothing.
                 mount_sock("/elsewhere/engine.sock"),

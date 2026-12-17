@@ -47,6 +47,7 @@ pub fn parse_flag(spec: &str, index: usize) -> Result<PublishedSocketConfig, Str
         guest_path: guest_path(index),
         host_path: Some(device.to_string()),
         baud: Some(baud),
+        identity_preamble: None,
     })
 }
 
@@ -425,6 +426,7 @@ mod tests {
             guest_path: "/run/a.sock".into(),
             host_path: Some("/tmp/a.sock".into()),
             baud: None,
+            identity_preamble: None,
         };
         let out = prestart(std::slice::from_ref(&mount), Path::new("/tmp"), None).unwrap();
         assert_eq!(out, vec![mount]);

@@ -49,6 +49,7 @@ fn boot(config: &EngineConfig) -> crate::Result<VmHandle> {
                     guest_path: GUEST_SOCKET.into(),
                     host_path: Some(bridge.to_string_lossy().into_owned()),
                     baud: None,
+                    identity_preamble: None,
                 }],
                 ..Default::default()
             },

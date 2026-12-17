@@ -34,6 +34,14 @@ pub struct PublishedSocketConfig {
     /// Line speed of a `serial` entry's device; `None` for other directions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baud: Option<u32>,
+    /// Optional first line a host relay writes to the host service before
+    /// relaying the bytes of a mount entry (--mount-socket-preamble).
+    /// The placeholder {machine} is replaced with the machine record name
+    /// at launch, making the identity unique per machine record (branch
+    /// clones included) while the host path stays shared. Only meaningful
+    /// for mount entries; None keeps the socket a raw byte bridge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_preamble: Option<String>,
 }
 
 /// VM lifecycle state.
@@ -2140,6 +2148,32 @@ mod tests {
 
     /// Only the current run's picked ports are live; an earlier run's closed
     /// with it, and a record that is not running has none.
+    #[test]
+    fn published_socket_identity_preamble_serde_defaults() {
+        let raw = PublishedSocketConfig {
+            direction: SocketDirection::Mount,
+            guest_path: "/run/guest.sock".to_string(),
+            host_path: Some("/run/host.sock".to_string()),
+            baud: None,
+            identity_preamble: None,
+        };
+        let value = serde_json::to_value(&raw).unwrap();
+        assert!(value.get("identity_preamble").is_none(), "{value}");
+        // Records written before the field existed load as raw mounts.
+        let old: PublishedSocketConfig = serde_json::from_str(
+            r#"{"direction":"mount","guest_path":"/run/guest.sock","host_path":"/run/host.sock"}"#,
+        )
+        .unwrap();
+        assert_eq!(old.identity_preamble, None);
+        let authenticated = PublishedSocketConfig {
+            identity_preamble: Some("PRELOOP-HOST-SERVICE/1 {machine}".to_string()),
+            ..raw
+        };
+        let roundtrip: PublishedSocketConfig =
+            serde_json::from_value(serde_json::to_value(&authenticated).unwrap()).unwrap();
+        assert_eq!(roundtrip, authenticated);
+    }
+
     #[test]
     fn only_the_current_runs_allocated_ports_are_live() {
         let mut record = VmRecord::new("m".into(), 1, 512, vec![], vec![], false);

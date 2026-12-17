@@ -233,14 +233,39 @@ fn parse_serial_flags(
         .collect()
 }
 
-/// Parse `--expose-socket`/`--mount-socket` specs into published-socket configs.
-///
-/// - `--expose-socket GUEST_PATH[:HOST_PATH]`: expose a guest-listening socket to
-///   the host. `HOST_PATH` optional (defaults to `<vm-dir>/<basename>`).
-/// - `--mount-socket HOST_PATH:GUEST_PATH`: mount a host socket into the guest.
+/// The identity-preamble template recorded by --mount-socket-preamble:
+/// the host relay writes this line, with {machine} replaced by the machine
+/// record name, as the first line of every connection. Template validity
+/// (single line, one placeholder, peer-safe name) is enforced by the
+/// launcher render step at boot, so a hand-edited record cannot smuggle a
+/// malformed preamble past it either.
+const IDENTITY_PREAMBLE_TEMPLATE: &str = "PRELOOP-HOST-SERVICE/1 {machine}";
+
+/// Parse one --mount-socket-preamble spec: HOST_PATH:GUEST_PATH.
+fn parse_authenticated_mount(
+    spec: &str,
+) -> std::result::Result<smolvm::config::PublishedSocketConfig, String> {
+    let (host_path, guest_path) = spec
+        .split_once(":")
+        .ok_or_else(|| format!("expected HOST_PATH:GUEST_PATH, got {spec}"))?;
+    if host_path.is_empty() || guest_path.is_empty() {
+        return Err(format!(
+            "both HOST_PATH and GUEST_PATH are required in {spec}"
+        ));
+    }
+    Ok(smolvm::config::PublishedSocketConfig {
+        direction: smolvm::config::SocketDirection::Mount,
+        guest_path: guest_path.to_string(),
+        host_path: Some(host_path.to_string()),
+        baud: None,
+        identity_preamble: Some(IDENTITY_PREAMBLE_TEMPLATE.to_string()),
+    })
+}
+
 fn parse_published_sockets(
     expose: &[String],
     mount: &[String],
+    authenticated_mount: &[String],
 ) -> smolvm::Result<Vec<smolvm::config::PublishedSocketConfig>> {
     use smolvm::config::{PublishedSocketConfig, SocketDirection};
 
@@ -261,6 +286,7 @@ fn parse_published_sockets(
             guest_path,
             host_path: host_path.filter(|h| !h.is_empty()),
             baud: None,
+            identity_preamble: None,
         });
     }
     for spec in mount {
@@ -281,7 +307,29 @@ fn parse_published_sockets(
             guest_path: guest_path.to_string(),
             host_path: Some(host_path.to_string()),
             baud: None,
+            identity_preamble: None,
         });
+    }
+    for spec in authenticated_mount {
+        let entry = parse_authenticated_mount(spec)
+            .map_err(|e| smolvm::Error::config("mount-socket-preamble", e))?;
+        // One mount of a host path into the guest: the raw and authenticated
+        // spellings of the same pair cannot both be recorded.
+        if out.iter().any(|existing| {
+            existing.direction == smolvm::config::SocketDirection::Mount
+                && existing.host_path == entry.host_path
+                && existing.guest_path == entry.guest_path
+        }) {
+            return Err(smolvm::Error::config(
+                "mount-socket-preamble",
+                format!(
+                    "mount {}:{} is already given as a plain --mount-socket",
+                    entry.host_path.as_deref().unwrap_or_default(),
+                    entry.guest_path
+                ),
+            ));
+        }
+        out.push(entry);
     }
     if out.len() > smolvm_protocol::ports::PUBLISH_SOCKET_MAX {
         return Err(smolvm::Error::config(
@@ -696,7 +744,7 @@ pub struct RunCmd {
             // The one-shot pack runner has no way to apply these, so they are
             // refused by name rather than dropped; `machine create --from`
             // takes every one of them.
-            "block_private", "allow_private", "allow_host_loopback", "nested_virt", "rosetta", "shm_size", "guest_subnet", "network_name", "disk_durability", "disk", "cache_disk", "docker_socket", "auto_ports", "auto_ports_exclude", "expose_socket", "mount_socket", "init", "extra_ca_roots"],
+            "block_private", "allow_private", "allow_host_loopback", "nested_virt", "rosetta", "shm_size", "guest_subnet", "network_name", "disk_durability", "disk", "cache_disk", "docker_socket", "auto_ports", "auto_ports_exclude", "expose_socket", "mount_socket", "mount_socket_preamble", "init", "extra_ca_roots"],
         help_heading = "Machine source"
     )]
     pub from: Option<PathBuf>,
@@ -1080,6 +1128,17 @@ pub struct RunCmd {
         help_heading = "Network"
     )]
     pub mount_socket: Vec<String>,
+
+    /// Mount a host Unix socket like --mount-socket, but a host relay writes
+    /// an identity line naming this machine as the first line of every
+    /// connection before relaying the guest bytes. Format:
+    /// HOST_PATH:GUEST_PATH (repeatable).
+    #[arg(
+        long = "mount-socket-preamble",
+        value_name = "HOST_PATH:GUEST_PATH",
+        help_heading = "Network"
+    )]
+    pub mount_socket_preamble: Vec<String>,
 
     /// Pass a host serial device into the machine (repeatable). The guest sees it
     /// as /dev/ttySMOL0, /dev/ttySMOL1, ... in flag order. Format: DEVICE[:BAUD],
@@ -1834,8 +1893,11 @@ impl RunCmd {
         // Ephemeral machines boot before their record exists: mint placeholders
         // now so the launch, the workload env and the record all agree.
         vm_common::prepare_params_credentials(&mut params)?;
-        params.published_sockets =
-            parse_published_sockets(&self.expose_socket, &self.mount_socket)?;
+        params.published_sockets = parse_published_sockets(
+            &self.expose_socket,
+            &self.mount_socket,
+            &self.mount_socket_preamble,
+        )?;
         params
             .published_sockets
             .extend(parse_serial_flags(&self.serial)?);
@@ -3621,6 +3683,59 @@ mod tests {
     }
 
     #[test]
+    fn mount_socket_preamble_parsing() {
+        use smolvm::config::SocketDirection;
+
+        let out =
+            parse_published_sockets(&[], &[], &["/run/host.sock:/run/guest.sock".to_string()])
+                .unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].direction, SocketDirection::Mount);
+        assert_eq!(out[0].host_path.as_deref(), Some("/run/host.sock"));
+        assert_eq!(out[0].guest_path, "/run/guest.sock");
+        assert_eq!(
+            out[0].identity_preamble.as_deref(),
+            Some("PRELOOP-HOST-SERVICE/1 {machine}")
+        );
+
+        // A plain mount stays raw: no preamble recorded.
+        let raw =
+            parse_published_sockets(&[], &["/run/host.sock:/run/guest.sock".to_string()], &[])
+                .unwrap();
+        assert_eq!(raw[0].identity_preamble, None);
+
+        for bad in ["/onlyhost", ":/run/guest.sock", "/run/host.sock:"] {
+            assert!(
+                parse_published_sockets(&[], &[], &[bad.to_string()]).is_err(),
+                "must reject: {bad}"
+            );
+        }
+
+        // The same pair as a plain mount and as a preamble mount is a
+        // conflict, not two bridges to one guest path.
+        assert!(parse_published_sockets(
+            &[],
+            &["/run/host.sock:/run/guest.sock".to_string()],
+            &["/run/host.sock:/run/guest.sock".to_string()],
+        )
+        .is_err());
+
+        // The update flag parses onto UpdateCmd.
+        let cli = TestMachineCli::parse_from([
+            "machine",
+            "update",
+            "--name",
+            "mail",
+            "--mount-socket-preamble",
+            "/run/host.sock:/run/guest.sock",
+        ]);
+        let MachineCmd::Update(cmd) = cli.command else {
+            panic!("expected machine update command");
+        };
+        assert_eq!(cmd.mount_socket_preamble.len(), 1);
+    }
+
+    #[test]
     fn parse_published_sockets_both_directions() {
         use smolvm::config::SocketDirection;
         let out = parse_published_sockets(
@@ -3629,6 +3744,7 @@ mod tests {
                 "/run/svc.sock:/tmp/pinned.sock".to_string(),
             ],
             &["/run/host.sock:/run/guest.sock".to_string()],
+            &[],
         )
         .unwrap();
         assert_eq!(out.len(), 3);
@@ -3643,13 +3759,13 @@ mod tests {
 
     #[test]
     fn parse_published_sockets_rejects_bad_specs() {
-        assert!(parse_published_sockets(&[], &["/only-host".to_string()]).is_err());
-        assert!(parse_published_sockets(&[":/tmp/h.sock".to_string()], &[]).is_err());
-        assert!(parse_published_sockets(&["/run/a;b.sock".to_string()], &[]).is_err());
+        assert!(parse_published_sockets(&[], &["/only-host".to_string()], &[]).is_err());
+        assert!(parse_published_sockets(&[":/tmp/h.sock".to_string()], &[], &[]).is_err());
+        assert!(parse_published_sockets(&["/run/a;b.sock".to_string()], &[], &[]).is_err());
         // Relative guest paths resolve against whatever the guest process is
         // rooted at, so they can never name the socket the user meant.
-        assert!(parse_published_sockets(&["app.sock".to_string()], &[]).is_err());
-        assert!(parse_published_sockets(&[], &["/run/h.sock:app.sock".to_string()]).is_err());
+        assert!(parse_published_sockets(&["app.sock".to_string()], &[], &[]).is_err());
+        assert!(parse_published_sockets(&[], &["/run/h.sock:app.sock".to_string()], &[]).is_err());
         // Two mount bridges at one guest path shadow each other in the guest,
         // leaving the first host socket unreachable.
         assert!(parse_published_sockets(
@@ -3657,7 +3773,8 @@ mod tests {
             &[
                 "/run/h1.sock:/run/control/engine.sock".to_string(),
                 "/run/h2.sock:/run/control/engine.sock".to_string(),
-            ]
+            ],
+            &[],
         )
         .is_err());
     }
@@ -6274,6 +6391,13 @@ pub struct CreateCmd {
     #[arg(long = "mount-socket", value_name = "HOST_PATH:GUEST_PATH")]
     pub mount_socket: Vec<String>,
 
+    /// Mount a host Unix socket like --mount-socket, but a host relay writes
+    /// an identity line naming this machine as the first line of every
+    /// connection before relaying the guest bytes. Format:
+    /// HOST_PATH:GUEST_PATH (repeatable).
+    #[arg(long = "mount-socket-preamble", value_name = "HOST_PATH:GUEST_PATH")]
+    pub mount_socket_preamble: Vec<String>,
+
     /// Pass a host serial device into the machine (repeatable). The guest sees it
     /// as /dev/ttySMOL0, /dev/ttySMOL1, ... in flag order. Format: DEVICE[:BAUD],
     /// for example /dev/cu.usbserial-0001:115200 or /dev/ttyACM0 (default 115200).
@@ -6744,6 +6868,7 @@ impl CreateCmd {
             oci_platform,
             expose_socket,
             mount_socket,
+            mount_socket_preamble,
             serial,
             init,
             env,
@@ -6892,7 +7017,8 @@ impl CreateCmd {
             )?,
             host_extra_ca_roots.clone(),
         ]);
-        cli.published_sockets = parse_published_sockets(expose_socket, mount_socket)?;
+        cli.published_sockets =
+            parse_published_sockets(expose_socket, mount_socket, mount_socket_preamble)?;
         cli.published_sockets.extend(parse_serial_flags(serial)?);
         // CLI `--secret-*` refs win over Smolfile `[secrets]` of the same name.
         for (key, r) in parse_cli_secret_refs(secret_env, secret_file, secret_keychain)? {
@@ -8442,6 +8568,13 @@ pub struct UpdateCmd {
     )]
     pub allow_tcp: Vec<smolvm_protocol::EgressRule>,
 
+    /// Give an existing --mount-socket mount the authenticated identity
+    /// preamble, as machine create --mount-socket-preamble records it
+    /// (can be used multiple times; stopped machines, applies on the
+    /// next start). Format: HOST_PATH:GUEST_PATH.
+    #[arg(long = "mount-socket-preamble", value_name = "HOST_PATH:GUEST_PATH")]
+    pub mount_socket_preamble: Vec<String>,
+
     #[arg(
         long = "allow-udp",
         value_parser = smolvm::smolfile::parse_allow_udp,
@@ -8674,6 +8807,41 @@ impl UpdateCmd {
         })
     }
 
+    /// The record published sockets after this update sets identity-preamble
+    /// templates on existing --mount-socket mounts. A preamble only takes
+    /// effect when the bridges are wired at boot, so like mounts this is a
+    /// stopped-machine change recorded here for the next start.
+    fn next_mount_preambles(
+        &self,
+        record: &smolvm::config::VmRecord,
+    ) -> smolvm::Result<Vec<smolvm::config::PublishedSocketConfig>> {
+        let mut next = record.published_sockets.clone();
+        for spec in &self.mount_socket_preamble {
+            let entry = parse_authenticated_mount(spec)
+                .map_err(|e| smolvm::Error::config("mount-socket-preamble", e))?;
+            let existing = next.iter_mut().find(|s| {
+                s.direction == smolvm::config::SocketDirection::Mount
+                    && s.host_path == entry.host_path
+                    && s.guest_path == entry.guest_path
+            });
+            match existing {
+                Some(existing) => existing.identity_preamble = entry.identity_preamble,
+                None => {
+                    return Err(smolvm::Error::config(
+                        "mount-socket-preamble",
+                        format!(
+                            "no --mount-socket mount at {}:{} on machine {}",
+                            entry.host_path.as_deref().unwrap_or_default(),
+                            entry.guest_path,
+                            record.name
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(next)
+    }
+
     /// Whether this update changes the allow list and nothing else, one of the
     /// changes a running machine takes.
     fn changes_only_egress(&self) -> bool {
@@ -8887,6 +9055,7 @@ impl UpdateCmd {
             extra_ca_roots,
             remove_extra_ca_roots,
             command,
+            mount_socket_preamble,
         } = self;
         let egress = *net
             || *outbound_localhost_only
@@ -8929,7 +9098,8 @@ impl UpdateCmd {
             || shm_size.is_some()
             || !extra_ca_roots.is_empty()
             || *remove_extra_ca_roots
-            || !command.is_empty();
+            || !command.is_empty()
+            || !mount_socket_preamble.is_empty();
         let labels = !labels.is_empty() || !remove_labels.is_empty();
         let env = !env.is_empty() || !remove_env.is_empty();
         (egress, ports, labels, env, other)
@@ -9140,6 +9310,7 @@ impl UpdateCmd {
         // The egress allow list after this update, validated as a whole before
         // anything is written (#1299).
         let egress = self.next_egress(&record)?;
+        let mount_preambles = self.next_mount_preambles(&record)?;
         // The private ranges reopened under --block-private after this update,
         // validated before anything is written.
         let private_floor = record.updated_private_floor(
@@ -9405,6 +9576,18 @@ impl UpdateCmd {
                 r.network = next.network;
                 r.allowed_cidrs = next.allowed_cidrs.clone();
                 r.dns_filter_hosts = next.dns_filter_hosts.clone();
+            }
+            if !self.mount_socket_preamble.is_empty() {
+                for entry in &mount_preambles {
+                    if !r.published_sockets.contains(entry) {
+                        changes.push(format!(
+                            "  mount socket identity preamble: {}:{}",
+                            entry.host_path.as_deref().unwrap_or_default(),
+                            entry.guest_path
+                        ));
+                    }
+                }
+                r.published_sockets = mount_preambles.clone();
             }
             if self.no_egress_interceptor && r.external_interceptor_required {
                 r.external_interceptor_required = false;

@@ -1159,6 +1159,7 @@ fn resolve_mounts(
                     guest_path: m.destination.clone(),
                     host_path: Some(socket.to_string_lossy().into_owned()),
                     baud: None,
+                    identity_preamble: None,
                 });
                 continue;
             }
