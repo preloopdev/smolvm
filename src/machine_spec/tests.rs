@@ -1534,6 +1534,7 @@ fn cases() -> Vec<Case> {
                     guest_path: "/run/app.sock".into(),
                     host_path: None,
                     baud: None,
+                    identity_preamble: None,
                     direction: crate::config::SocketDirection::Expose,
                 }]
             },
