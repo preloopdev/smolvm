@@ -753,13 +753,9 @@ fn render_identity_preamble(template: &str, machine: &str) -> Option<String> {
     {
         return None;
     }
-    if template.contains(
-        "
-",
-    ) || template.contains(
-        "
-",
-    ) || template.matches("{machine}").count() != 1
+    if template.contains("\u{000a}")
+        || template.contains("\u{000d}")
+        || template.matches("{machine}").count() != 1
     {
         return None;
     }
@@ -771,10 +767,7 @@ fn render_identity_preamble(template: &str, machine: &str) -> Option<String> {
     if rendered.len() > 255 {
         return None;
     }
-    Some(format!(
-        "{rendered}
-"
-    ))
+    Some(format!("{rendered}\n"))
 }
 
 /// Splice two connected Unix streams in both directions, preserving
@@ -3888,8 +3881,9 @@ mod tests {
             "no placeholder",
             "{machine} {machine}",
             "{bogus} {machine}",
-            "line
-break {machine}",
+            "line\nbreak {machine}",
+            "line\rbreak {machine}",
+            "PRELOOP-HOST-SERVICE/1 {machine}\r",
         ] {
             assert_eq!(
                 render_identity_preamble(template, "test-machine"),
